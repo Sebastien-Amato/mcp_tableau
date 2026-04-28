@@ -12,6 +12,7 @@ import { getConfig } from './config.js';
 import { ServiceUnavailableError } from './errors/mcpToolError.js';
 import { getTableauServerInfo } from './getTableauServerInfo';
 import { setNotificationLevel } from './logging/notification.js';
+import { isRequestOverridableVariable } from './overridableConfig';
 import { getTableauAuthInfo } from './server/oauth/getTableauAuthInfo';
 import { TableauAuthInfo } from './server/oauth/schemas.js';
 import { Tool } from './tools/tool.js';
@@ -24,6 +25,8 @@ import { Provider } from './utils/provider.js';
 export const serverName = 'tableau-mcp';
 export const serverVersion = pkg.version;
 export const userAgent = `${serverName}/${serverVersion}`;
+
+const X_TABLEAU_MCP_CONFIG_HEADER = 'x-tableau-mcp-config';
 
 export type ClientInfo = InitializeRequest['params']['clientInfo'];
 
@@ -84,6 +87,8 @@ export class Server extends McpServer {
           );
         }
 
+        const requestOverridesHeader = extra.requestInfo?.headers[X_TABLEAU_MCP_CONFIG_HEADER];
+        const requestOverrides = this.getRequestOverridesFromHeader(requestOverridesHeader);
         const tableauToolCallback = await Provider.from(callback);
         const tableauRequestHandlerExtra: TableauRequestHandlerExtra = {
           ...extra,
@@ -115,7 +120,7 @@ export class Server extends McpServer {
             tableauRequestHandlerExtra._siteLuid = siteLuid;
           },
           getConfigWithOverrides: async () =>
-            getConfigWithOverrides({ restApiArgs: tableauRequestHandlerExtra }),
+            getConfigWithOverrides({ restApiArgs: tableauRequestHandlerExtra, requestOverrides }),
         };
 
         return tableauToolCallback(args, tableauRequestHandlerExtra);
@@ -150,6 +155,7 @@ export class Server extends McpServer {
         tableauAuthInfo,
         disableLogging: true, // MCP server is not connected yet so we can't send logging notifications
       },
+      requestOverrides: {}, // request overrides are not relevant when getting tools
     });
 
     const tableauServerInfo = await getTableauServerInfo(config.server || tableauAuthInfo?.server);
@@ -178,6 +184,36 @@ export class Server extends McpServer {
 
     return toolsToRegister;
   };
+
+  getRequestOverridesFromHeader(
+    requestOverrideString: string | string[] | undefined,
+  ): Record<string, string> {
+    if (Array.isArray(requestOverrideString)) {
+      throw new Error(`Unsupported format for '${X_TABLEAU_MCP_CONFIG_HEADER}' header`);
+    }
+
+    const requestOverrides: Record<string, string> = {};
+
+    if (!requestOverrideString) {
+      return requestOverrides;
+    }
+
+    requestOverrideString.split('&').forEach((overrideString) => {
+      const [key, value] = overrideString.split('=');
+      if (isRequestOverridableVariable(key)) {
+        if (value === undefined) {
+          throw new Error(
+            `'${X_TABLEAU_MCP_CONFIG_HEADER}' header does not provide a value for '${key}'`,
+          );
+        }
+        requestOverrides[key] = value;
+      } else {
+        throw new Error(`'${X_TABLEAU_MCP_CONFIG_HEADER}' header is invalid`);
+      }
+    });
+
+    return requestOverrides;
+  }
 }
 
 export const exportedForTesting = {
